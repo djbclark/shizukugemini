@@ -6,8 +6,11 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
@@ -24,19 +27,38 @@ public class EnforcementService extends Service {
 
     // Safety Thresholds
     private static final int THERMAL_EMERGENCY_THRESHOLD_C = 50; // 50°C
+    private static final int BATTERY_EMERGENCY_THRESHOLD = 15;   // 15%
     
-    // Target Package (Could be loaded dynamically from DB in the future)
     private static final String TARGET_GAME_PACKAGE = "com.pubg.imobile"; 
 
     private boolean isRunning = false;
     private Thread loopThread;
     private CommandDao commandDao;
+    
+    private int currentBatteryLevel = 100;
+    private boolean isCharging = false;
+
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            currentBatteryLevel = (int) ((level / (float) scale) * 100);
+            
+            int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                         status == BatteryManager.BATTERY_STATUS_FULL;
+        }
+    };
 
     @Override
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
         commandDao = AppDatabase.getDatabase(this).commandDao();
+        
+        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+        registerReceiver(batteryReceiver, filter);
     }
 
     @Override
@@ -67,7 +89,7 @@ public class EnforcementService extends Service {
             while (isRunning) {
                 try {
                     enforceCommands();
-                    Thread.sleep(5000); // 5 second duty cycle
+                    Thread.sleep(5000); 
                 } catch (InterruptedException e) {
                     Log.e(TAG, "Enforcement loop interrupted", e);
                     break;
@@ -80,23 +102,26 @@ public class EnforcementService extends Service {
     }
 
     private void enforceCommands() {
-        // 4. Boot Timing & Shizuku Readiness
         if (!ShizukuRunner.isShizukuAvailable()) {
-            Log.w(TAG, "Shizuku not ready. Waiting for next cycle...");
+            Log.w(TAG, "Shizuku not ready. Waiting...");
             return;
         }
 
-        // 1. Emergency Thermal Brake
+        // 1. Emergency Battery Check
+        if (currentBatteryLevel < BATTERY_EMERGENCY_THRESHOLD && !isCharging) {
+            Log.w(TAG, "Battery critically low (<" + BATTERY_EMERGENCY_THRESHOLD + "%) and not charging. Idling...");
+            return;
+        }
+
+        // 2. Emergency Thermal Brake
         if (isThermalEmergency()) {
-            Log.e(TAG, "THERMAL EMERGENCY! Pausing enforcement and falling back to safe limits.");
-            // Example safe fallback execution
+            Log.e(TAG, "THERMAL EMERGENCY! Pausing enforcement and falling back.");
             ShizukuRunner.executeCommand("cmd power set-mode powersave");
             ShizukuRunner.executeCommand("cmd display set-brightness 128");
             return; 
         }
 
-        // 2. Context Awareness (Game Launch Detection)
-        // If you only want it running while gaming:
+        // 3. Context Awareness
         if (!isTargetGameRunning(this)) {
             Log.d(TAG, "Target game not in foreground. Idling...");
             return;
@@ -106,16 +131,12 @@ public class EnforcementService extends Service {
         for (CommandDictionary cmd : lockedCommands) {
             if (cmd.saved_user_value != null && !cmd.saved_user_value.isEmpty()) {
                 String fullCommand = cmd.parameter_syntax;
-                
-                // 3. Robust Argument Parsing using Regex
-                // Replaces the first placeholder (e.g., <PACKAGE>, <0-255>) with user input.
                 if (fullCommand.matches(".*<.+>.*")) {
                     fullCommand = fullCommand.replaceFirst("<[^>]+>", cmd.saved_user_value);
                 } else {
-                    // Fallback
                     fullCommand = fullCommand + " " + cmd.saved_user_value;
                 }
-
+                
                 Log.d(TAG, "Enforcing: " + fullCommand);
                 ShizukuRunner.executeCommand(fullCommand);
             }
@@ -123,21 +144,17 @@ public class EnforcementService extends Service {
     }
 
     private boolean isThermalEmergency() {
-        // Reads standard thermal zones via Shizuku shell.
         ShizukuRunner.Result result = ShizukuRunner.executeCommand("cat /sys/class/thermal/thermal_zone*/temp");
         if (result.isSuccess() && result.stdout != null) {
             String[] temps = result.stdout.split("\n");
             for (String t : temps) {
                 try {
                     int tempMillic = Integer.parseInt(t.trim());
-                    // Some devices report in °C, some in millidegrees °C. 
                     int tempC = tempMillic > 1000 ? tempMillic / 1000 : tempMillic;
                     if (tempC >= THERMAL_EMERGENCY_THRESHOLD_C) { 
                         return true;
                     }
-                } catch (NumberFormatException e) {
-                    // Ignore non-integer lines
-                }
+                } catch (NumberFormatException e) { }
             }
         }
         return false;
@@ -148,7 +165,7 @@ public class EnforcementService extends Service {
         if (usm == null) return false;
 
         long time = System.currentTimeMillis();
-        UsageEvents events = usm.queryEvents(time - 1000 * 10, time); // Check last 10 seconds
+        UsageEvents events = usm.queryEvents(time - 1000 * 10, time);
         
         String currentForegroundPackage = null;
         UsageEvents.Event event = new UsageEvents.Event();
@@ -163,11 +180,7 @@ public class EnforcementService extends Service {
             }
         }
 
-        // In a real app we might load a list of apps from DB. 
-        // For testing, we can return true to apply globally, or check the specific package.
-        // Returning true here as a fallback if no package detected, just so we don't break the loop for testing.
         if (currentForegroundPackage == null) return true; 
-
         return TARGET_GAME_PACKAGE.equals(currentForegroundPackage) || currentForegroundPackage.contains("game");
     }
 
@@ -175,6 +188,7 @@ public class EnforcementService extends Service {
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        unregisterReceiver(batteryReceiver);
         if (loopThread != null) {
             loopThread.interrupt();
         }
