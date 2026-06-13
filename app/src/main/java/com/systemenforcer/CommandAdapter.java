@@ -5,12 +5,13 @@ import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.EditText;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
+
+import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.textfield.TextInputEditText;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -53,8 +54,8 @@ public class CommandAdapter extends RecyclerView.Adapter<CommandAdapter.CommandV
 
     class CommandViewHolder extends RecyclerView.ViewHolder {
         TextView txtId, txtDesc, txtSyntax;
-        EditText editUserValue;
-        Switch switchLocked;
+        TextInputEditText editUserValue;
+        MaterialSwitch switchLocked;
         
         boolean isBinding = false;
 
@@ -72,7 +73,9 @@ public class CommandAdapter extends RecyclerView.Adapter<CommandAdapter.CommandV
                 if (pos != RecyclerView.NO_POSITION) {
                     CommandDictionary cmd = commands.get(pos);
                     cmd.is_locked = isChecked ? 1 : 0;
-                    cmd.saved_user_value = editUserValue.getText().toString();
+                    if (editUserValue.getText() != null) {
+                        cmd.saved_user_value = editUserValue.getText().toString();
+                    }
                     updateListener.onCommandUpdated(cmd);
                 }
             });
