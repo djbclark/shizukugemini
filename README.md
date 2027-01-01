@@ -6,7 +6,7 @@ Android app **SystemEnforcer** (`com.systemenforcer`). It uses Shizuku to run sh
 
 1. **Scan.** The Scan button lists the framework services (`cmd -l`) and binaries in `/system/bin` and `/vendor/bin` that are present, and builds a dictionary of commands for them, such as display, game, power, package, and app-ops commands. The dictionary is stored in a Room database.
 2. **Choose.** The main screen lists the commands. Each entry can hold an operator-supplied value and be locked for enforcement.
-3. **Enforce.** A foreground service (`EnforcementService`) runs every 5 seconds. When Shizuku is available and authorized, it re-runs each locked command with its saved value through `sh -c` via Shizuku.
+3. **Enforce.** A foreground service (`EnforcementService`) runs every 5 seconds. When Shizuku is available and authorized, it re-runs each locked command that has a nonempty saved value through `sh -c` via Shizuku.
 4. **Safety checks.** The loop idles when the battery is below 15% and not charging. If any thermal zone reads 50 °C or higher, it switches to power-save mode, sets the brightness to 128, and skips enforcement for that pass. It also idles when the foreground app is known and is neither `com.pubg.imobile` nor a package whose name contains "game".
 5. **Controls.** The service can be started from the main screen or toggled with the **System Enforcer** Quick Settings tile, and `BootReceiver` starts it after boot.
 
